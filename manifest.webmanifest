@@ -1,1 +1,8 @@
-{"name":"Groove iPad Recorder","short_name":"Groove録画","start_url":"./","display":"standalone","background_color":"#102936","theme_color":"#12313f"}
+{
+  "name": "Groove iPad Recorder",
+  "short_name": "Groove録画",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f5f5f7",
+  "theme_color": "#f5f5f7"
+}
