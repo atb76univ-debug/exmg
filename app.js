@@ -1,11 +1,11 @@
 "use strict";
-const BUILD = "build 2026-11-29-stereo";
+const BUILD = "build 2026-11-29-dual-mono";
 const $ = id => document.getElementById(id);
 const C = ["low", "medium", "high"], L = { low: "低", medium: "中", high: "高" };
 const FPS = 60, DELAY = 100;
 const START_IDS = ["startCalibration", "startPractice", "startArmTrials", "startFreeMusic", "startFreeTrials"];
 
-let db, stream, ctx, buffers = {}, cameraFps = "", prepared = false;
+let db, stream, recordingStream, ctx, micSource, micDestination, micInputChannels = "", buffers = {}, cameraFps = "", prepared = false;
 // 実行状態
 let queue = [], pos = -1, active = null, running = false, recording = false, interrupted = false, endNote = "";
 let rec = null, stopCurrent = () => { }, src = null, nodes = [], metroTimer = null;
@@ -112,7 +112,7 @@ $("camera").onclick = async () => {
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: FPS } },
       audio: {
-        channelCount: { exact: 2 },
+        channelCount: { ideal: 2 },
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false
@@ -121,22 +121,33 @@ $("camera").onclick = async () => {
     const audioTrack = stream.getAudioTracks()[0];
     if (!audioTrack) throw new Error("マイク音声トラックを取得できませんでした。");
     const audioSettings = audioTrack.getSettings();
-    if (audioSettings.channelCount !== 2) {
-      stream.getTracks().forEach(track => track.stop());
-      stream = null;
-      throw new Error(`ステレオ入力を確認できません（取得チャンネル数: ${audioSettings.channelCount ?? "不明"}）。2チャンネル入力に対応したマイクを確認してください。`);
-    }
+    micInputChannels = audioSettings.channelCount ?? "";
+    // MediaRecorder receives a 2-channel Web Audio destination.
+    // Mono microphone input is upmixed to dual-mono; native stereo is preserved.
+    ctx ??= new (window.AudioContext || window.webkitAudioContext)();
+    micSource?.disconnect();
+    micSource = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
+    micDestination = ctx.createMediaStreamDestination();
+    micDestination.channelCount = 2;
+    micDestination.channelCountMode = "explicit";
+    micDestination.channelInterpretation = "speakers";
+    micSource.connect(micDestination);
+    recordingStream = new MediaStream([
+      ...stream.getVideoTracks(),
+      ...micDestination.stream.getAudioTracks()
+    ]);
     const v = $("preview"); v.srcObject = stream; v.style.display = "block"; $("previewText").hidden = true; await v.play();
     const fps = stream.getVideoTracks()[0].getSettings().frameRate;
     cameraFps = fps ? Math.round(fps) : "";
-    say(fps && fps < FPS - 1 ? `ステレオマイク接続済み。注意：カメラは ${cameraFps} fps で動作しています（60 fps になりませんでした）。` : "ステレオマイクでカメラを開始しました。");
+    const inputLabel = micInputChannels === 1 ? "モノラル入力を左右に複製（デュアルモノ）" : micInputChannels === 2 ? "ステレオ入力" : "入力チャンネル数不明（2ch出力に変換）";
+    say(fps && fps < FPS - 1 ? `${inputLabel}。注意：カメラは ${cameraFps} fps で動作しています（60 fps になりませんでした）。` : `カメラ・マイク開始：${inputLabel}`);
   } catch (e) { say("カメラまたはマイクを開始できません: " + e.message) }
 };
 async function preflight() {
   if (!liveCamera()) throw Error("カメラ映像を確認できません。カメラ・マイクを開始してください。");
   const audioTrack = stream?.getAudioTracks()[0];
-  if (!audioTrack || audioTrack.readyState !== "live" || audioTrack.getSettings().channelCount !== 2) {
-    throw Error("ステレオ入力（2チャンネル）を確認できません。録画を開始できません。カメラ・マイクを再接続してください。");
+  if (!audioTrack || audioTrack.readyState !== "live" || !recordingStream?.getAudioTracks().length) {
+    throw Error("マイク音声を確認できません。カメラ・マイクを再接続してください。");
   }
   ctx ??= new (window.AudioContext || window.webkitAudioContext)();
   await ctx.resume();
@@ -230,7 +241,7 @@ function beginRecording() {
   const participant = $("participant").value.trim(), experimenter = $("experimenter").value.trim();
   try {
     const mime = ["video/mp4", "video/webm"].find(t => MediaRecorder.isTypeSupported(t));
-    const r = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 5000000 } : { videoBitsPerSecond: 5000000 });
+    const r = new MediaRecorder(recordingStream || stream, mime ? { mimeType: mime, videoBitsPerSecond: 5000000 } : { videoBitsPerSecond: 5000000 });
     rec = r;
     let handled = false;
     const finished = () => {                       // onstop が来ない場合に備え、必ず1回だけ実行
@@ -316,6 +327,8 @@ async function saveRecord(s) {
     condition: item.condition || "", stimulus_id: item.id || "", stimulus_file: item.name || "", calibration_bpm: item.bpm || "",
     started_at: s.started.toISOString(), finished_at: end.toISOString(), audio_start_frame_offset: DELAY,
     camera_frame_rate: cameraFps, recording_includes_microphone_audio: true, recording_includes_stimulus_audio: false,
+    microphone_input_channel_count: micInputChannels, recorded_audio_channel_count: 2,
+    audio_channel_mode: micInputChannels === 1 ? "dual-mono" : micInputChannels === 2 ? "stereo" : "2ch-output-input-unknown",
     interrupted: !!interrupted, archive_note: "", video_file: `${name}.${ext}`
   };
   try {
@@ -326,7 +339,7 @@ async function saveRecord(s) {
 }
 
 /* ---------- 記録一覧・書き出し ---------- */
-const CSV_FIELDS = ["category", "presentation_order", "experimenter_id", "participant_id", "task", "condition", "stimulus_id", "stimulus_file", "calibration_bpm", "started_at", "finished_at", "audio_start_frame_offset", "camera_frame_rate", "recording_includes_microphone_audio", "recording_includes_stimulus_audio", "interrupted", "archive_note", "video_file"];
+const CSV_FIELDS = ["category", "presentation_order", "experimenter_id", "participant_id", "task", "condition", "stimulus_id", "stimulus_file", "calibration_bpm", "started_at", "finished_at", "audio_start_frame_offset", "camera_frame_rate",  "recording_includes_microphone_audio", "recording_includes_stimulus_audio", "microphone_input_channel_count", "recorded_audio_channel_count", "audio_channel_mode", "interrupted", "archive_note", "video_file"];
 const csv = a => "\ufeff" + [CSV_FIELDS.join(","), ...a.map(r => CSV_FIELDS.map(k => `"${String(r.metadata[k] ?? "").replaceAll('"', '""')}"`).join(","))].join("\r\n");
 async function renderArchive() {
   const data = await allRecords(), people = [...new Set(data.map(r => r.metadata.participant_id))].sort(), sel = $("exportParticipant"), old = sel.value;
