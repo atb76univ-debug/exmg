@@ -1,11 +1,11 @@
 "use strict";
-const BUILD = "build 2026-11-29-dual-mono";
+const BUILD = "build 2026-11-29-1080p-dual-mono";
 const $ = id => document.getElementById(id);
 const C = ["low", "medium", "high"], L = { low: "低", medium: "中", high: "高" };
 const FPS = 60, DELAY = 100;
 const START_IDS = ["startCalibration", "startPractice", "startArmTrials", "startFreeMusic", "startFreeTrials"];
 
-let db, stream, recordingStream, ctx, micSource, micDestination, micInputChannels = "", buffers = {}, cameraFps = "", prepared = false;
+let db, stream, recordingStream, ctx, micSource, micDestination, micInputChannels = "", buffers = {}, cameraFps = "", cameraWidth = "", cameraHeight = "", prepared = false;
 // 実行状態
 let queue = [], pos = -1, active = null, running = false, recording = false, interrupted = false, endNote = "";
 let rec = null, stopCurrent = () => { }, src = null, nodes = [], metroTimer = null;
@@ -110,7 +110,7 @@ $("camera").onclick = async () => {
     stream?.getTracks().forEach(x => x.stop());
     try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record" } catch { }
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: FPS } },
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: FPS } },
       audio: {
         channelCount: { ideal: 2 },
         echoCancellation: false,
@@ -137,10 +137,14 @@ $("camera").onclick = async () => {
       ...micDestination.stream.getAudioTracks()
     ]);
     const v = $("preview"); v.srcObject = stream; v.style.display = "block"; $("previewText").hidden = true; await v.play();
-    const fps = stream.getVideoTracks()[0].getSettings().frameRate;
+    const videoSettings = stream.getVideoTracks()[0].getSettings();
+    const fps = videoSettings.frameRate;
     cameraFps = fps ? Math.round(fps) : "";
+    cameraWidth = videoSettings.width || "";
+    cameraHeight = videoSettings.height || "";
     const inputLabel = micInputChannels === 1 ? "モノラル入力を左右に複製（デュアルモノ）" : micInputChannels === 2 ? "ステレオ入力" : "入力チャンネル数不明（2ch出力に変換）";
-    say(fps && fps < FPS - 1 ? `${inputLabel}。注意：カメラは ${cameraFps} fps で動作しています（60 fps になりませんでした）。` : `カメラ・マイク開始：${inputLabel}`);
+    const resolutionLabel = cameraWidth && cameraHeight ? `${cameraWidth}×${cameraHeight}` : "解像度不明";
+    say(fps && fps < FPS - 1 ? `${inputLabel} / ${resolutionLabel}。注意：カメラは ${cameraFps} fps で動作しています（60 fps になりませんでした）。` : `カメラ・マイク開始：${inputLabel} / ${resolutionLabel} / ${cameraFps || "fps不明"}fps`);
   } catch (e) { say("カメラまたはマイクを開始できません: " + e.message) }
 };
 async function preflight() {
@@ -326,7 +330,7 @@ async function saveRecord(s) {
     category: item.category, presentation_order: s.order, experimenter_id: s.experimenter, participant_id: p, task: item.task,
     condition: item.condition || "", stimulus_id: item.id || "", stimulus_file: item.name || "", calibration_bpm: item.bpm || "",
     started_at: s.started.toISOString(), finished_at: end.toISOString(), audio_start_frame_offset: DELAY,
-    camera_frame_rate: cameraFps, recording_includes_microphone_audio: true, recording_includes_stimulus_audio: false,
+    camera_frame_rate: cameraFps, camera_width: cameraWidth, camera_height: cameraHeight, recording_includes_microphone_audio: true, recording_includes_stimulus_audio: false,
     microphone_input_channel_count: micInputChannels, recorded_audio_channel_count: 2,
     audio_channel_mode: micInputChannels === 1 ? "dual-mono" : micInputChannels === 2 ? "stereo" : "2ch-output-input-unknown",
     interrupted: !!interrupted, archive_note: "", video_file: `${name}.${ext}`
@@ -339,7 +343,7 @@ async function saveRecord(s) {
 }
 
 /* ---------- 記録一覧・書き出し ---------- */
-const CSV_FIELDS = ["category", "presentation_order", "experimenter_id", "participant_id", "task", "condition", "stimulus_id", "stimulus_file", "calibration_bpm", "started_at", "finished_at", "audio_start_frame_offset", "camera_frame_rate",  "recording_includes_microphone_audio", "recording_includes_stimulus_audio", "microphone_input_channel_count", "recorded_audio_channel_count", "audio_channel_mode", "interrupted", "archive_note", "video_file"];
+const CSV_FIELDS = ["category", "presentation_order", "experimenter_id", "participant_id", "task", "condition", "stimulus_id", "stimulus_file", "calibration_bpm", "started_at", "finished_at", "audio_start_frame_offset",  "camera_frame_rate", "camera_width", "camera_height", "recording_includes_microphone_audio", "recording_includes_stimulus_audio", "microphone_input_channel_count", "recorded_audio_channel_count", "audio_channel_mode", "interrupted", "archive_note", "video_file"];
 const csv = a => "\ufeff" + [CSV_FIELDS.join(","), ...a.map(r => CSV_FIELDS.map(k => `"${String(r.metadata[k] ?? "").replaceAll('"', '""')}"`).join(","))].join("\r\n");
 async function renderArchive() {
   const data = await allRecords(), people = [...new Set(data.map(r => r.metadata.participant_id))].sort(), sel = $("exportParticipant"), old = sel.value;
