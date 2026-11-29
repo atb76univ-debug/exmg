@@ -1,5 +1,5 @@
 "use strict";
-const BUILD = "build 2026-11-29-1080p-dual-mono";
+const BUILD = "build 2026-11-29-export-memory-fix";
 const $ = id => document.getElementById(id);
 const C = ["low", "medium", "high"], L = { low: "低", medium: "中", high: "高" };
 const FPS = 60, DELAY = 100;
@@ -110,7 +110,7 @@ $("camera").onclick = async () => {
     stream?.getTracks().forEach(x => x.stop());
     try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record" } catch { }
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: FPS } },
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: FPS } },
       audio: {
         channelCount: { ideal: 2 },
         echoCancellation: false,
@@ -345,6 +345,28 @@ async function saveRecord(s) {
 /* ---------- 記録一覧・書き出し ---------- */
 const CSV_FIELDS = ["category", "presentation_order", "experimenter_id", "participant_id", "task", "condition", "stimulus_id", "stimulus_file", "calibration_bpm", "started_at", "finished_at", "audio_start_frame_offset",  "camera_frame_rate", "camera_width", "camera_height", "recording_includes_microphone_audio", "recording_includes_stimulus_audio", "microphone_input_channel_count", "recorded_audio_channel_count", "audio_channel_mode", "interrupted", "archive_note", "video_file"];
 const csv = a => "\ufeff" + [CSV_FIELDS.join(","), ...a.map(r => CSV_FIELDS.map(k => `"${String(r.metadata[k] ?? "").replaceAll('"', '""')}"`).join(","))].join("\r\n");
+async function saveBlobToFiles(blob, filename, mimeType, title) {
+  const file = new File([blob], filename, { type: mimeType || blob.type || "application/octet-stream" });
+  if (navigator.canShare?.({ files: [file] }) && navigator.share) {
+    try {
+      await navigator.share({ title: title || filename, files: [file] });
+      say(`${filename} の共有画面を開きました。「ファイルに保存」を選んでください。`);
+      return;
+    } catch (e) {
+      if (e?.name === "AbortError") {
+        say("保存をキャンセルしました。元データはiPad内に残っています。");
+        return;
+      }
+      console.warn("Share failed; falling back to download", e);
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.style.display = "none";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 120000);
+  say(`${filename} のダウンロードを開始しました。`);
+}
 async function renderArchive() {
   const data = await allRecords(), people = [...new Set(data.map(r => r.metadata.participant_id))].sort(), sel = $("exportParticipant"), old = sel.value;
   sel.innerHTML = people.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
@@ -354,37 +376,64 @@ async function renderArchive() {
   data.forEach(row => {
     const item = document.createElement("div"); item.className = "row";
     item.innerHTML = `<b>${esc(row.name)}</b>${row.metadata.interrupted ? "（中断）" : ""}<br><span class="muted">${esc(row.metadata.participant_id)} / ${esc(row.metadata.category)} / ${esc(row.metadata.stimulus_file)}${row.metadata.archive_note ? " / メモ: " + esc(row.metadata.archive_note) : ""}</span><br>`;
+    const videoBtn = document.createElement("button");
+    videoBtn.textContent = "この動画を保存";
+    videoBtn.onclick = async () => {
+      videoBtn.disabled = true;
+      try {
+        const filename = row.metadata.video_file || `${safe(row.name)}.mp4`;
+        await saveBlobToFiles(row.video, filename, row.type || row.video.type, filename);
+      } catch (e) {
+        console.error("Video export failed", e);
+        say(`動画の保存に失敗しました：${e?.message || e}。元データはiPad内に残っています。`);
+      } finally { videoBtn.disabled = false; }
+    };
     const edit = document.createElement("button"); edit.textContent = "メモを更新";
     edit.onclick = async () => { const n = prompt("アーカイブメモ", row.metadata.archive_note || ""); if (n !== null) { row.metadata.archive_note = n; await req(store("records", "readwrite").put(row)); renderArchive() } };
     const del = document.createElement("button"); del.textContent = "削除"; del.className = "danger";
     del.onclick = async () => { if (confirm(`${row.name} を削除しますか？`)) { await req(store("records", "readwrite").delete(row.id)); renderArchive() } };
-    item.append(edit, del); box.append(item);
+    item.append(videoBtn, edit, del); box.append(item);
   });
 }
 const u16 = n => [n & 255, (n >>> 8) & 255], u32 = n => [...u16(n), ...u16(n >>> 16)];
 const crcTable = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let b = 0; b < 8; b++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0 } return t })();
-function crc(a) { let c = 0xffffffff; for (const b of a) c = crcTable[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
-async function zip(files) {    // 無圧縮ZIP。ファイル名はUTF-8（フラグ bit11）
+function crcUpdate(c, a) { for (const b of a) c = crcTable[(c ^ b) & 255] ^ (c >>> 8); return c >>> 0 }
+async function crcBlob(blob) {
+  // Read in small slices so a large video is never loaded into memory all at once.
+  let c = 0xffffffff;
+  const chunkSize = 1024 * 1024;
+  for (let offset = 0; offset < blob.size; offset += chunkSize) {
+    const bytes = new Uint8Array(await blob.slice(offset, Math.min(offset + chunkSize, blob.size)).arrayBuffer());
+    c = crcUpdate(c, bytes);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+async function zip(files) { // Store-only ZIP; retain original Blob parts instead of copying whole videos into RAM.
   const enc = new TextEncoder(), parts = [], dir = []; let offset = 0;
   const DATE = [33, 0];
+  if (files.length > 65535) throw Error("ZIPに含められるファイル数の上限を超えています。");
   for (const f of files) {
-    const name = enc.encode(f.name), data = new Uint8Array(await f.blob.arrayBuffer()), sum = crc(data);
-    const local = new Uint8Array([80, 75, 3, 4, 20, 0, 0, 8, 0, 0, 0, 0, ...DATE, ...u32(sum), ...u32(data.length), ...u32(data.length), ...u16(name.length), 0, 0, ...name]);
-    const central = new Uint8Array([80, 75, 1, 2, 20, 0, 20, 0, 0, 8, 0, 0, 0, 0, ...DATE, ...u32(sum), ...u32(data.length), ...u32(data.length), ...u16(name.length), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...u32(offset), ...name]);
-    parts.push(local, data); dir.push(central); offset += local.length + data.length;
+    const name = enc.encode(f.name), blob = f.blob, dataSize = blob.size;
+    if (dataSize > 0xffffffff || offset + dataSize > 0xffffffff) throw Error("ZIP形式の上限（約4GB）を超えています。動画を分けて書き出してください。");
+    const sum = await crcBlob(blob);
+    const local = new Uint8Array([80, 75, 3, 4, 20, 0, 0, 8, 0, 0, 0, 0, ...DATE, ...u32(sum), ...u32(dataSize), ...u32(dataSize), ...u16(name.length), 0, 0, ...name]);
+    const central = new Uint8Array([80, 75, 1, 2, 20, 0, 20, 0, 0, 8, 0, 0, 0, 0, ...DATE, ...u32(sum), ...u32(dataSize), ...u32(dataSize), ...u16(name.length), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...u32(offset), ...name]);
+    parts.push(local, blob); dir.push(central); offset += local.length + dataSize;
   }
   const size = dir.reduce((n, x) => n + x.length, 0);
   return new Blob([...parts, ...dir, new Uint8Array([80, 75, 5, 6, 0, 0, 0, 0, ...u16(dir.length), ...u16(dir.length), ...u32(size), ...u32(offset), 0, 0])], { type: "application/zip" });
 }
 $("export").onclick = async () => {
-  const participant = $("exportParticipant").value, data = (await allRecords()).filter(r => r.metadata.participant_id === participant);
-  if (!data.length) return say("選択した参加者のデータはありません。");
-  const files = data.map(r => ({ name: r.metadata.video_file, blob: r.video }));
-  files.push({ name: `${safe(participant)}_metadata.csv`, blob: new Blob([csv(data)], { type: "text/csv;charset=utf-8" }) });
-  const file = new File([await zip(files)], `${safe(participant)}_groove_experiment.zip`, { type: "application/zip" });
-  try { if (navigator.canShare?.({ files: [file] })) { await navigator.share({ title: `${participant} Groove Experiment`, files: [file] }); return } }
-  catch (e) { if (e.name === "AbortError") return }
-  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  const participant = $("exportParticipant").value;
+  try {
+    const data = (await allRecords()).filter(r => r.metadata.participant_id === participant);
+    if (!data.length) return say("選択した参加者のデータはありません。");
+    const blob = new Blob([csv(data)], { type: "text/csv;charset=utf-8" });
+    await saveBlobToFiles(blob, `${safe(participant)}_metadata.csv`, "text/csv;charset=utf-8", `${participant} 実験記録CSV`);
+  } catch (e) {
+    console.error("CSV export failed", e);
+    say(`CSVの保存に失敗しました：${e?.message || e}。元データはiPad内に残っています。`);
+  }
 };
 
 /* ---------- 設定の保存・復元（アプリを閉じても選択を保持） ---------- */
