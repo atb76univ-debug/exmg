@@ -110,7 +110,7 @@ $("camera").onclick = async () => {
     stream?.getTracks().forEach(x => x.stop());
     try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record" } catch { }
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: FPS } },
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: FPS } },
       audio: {
         channelCount: { ideal: 2 },
         echoCancellation: false,
