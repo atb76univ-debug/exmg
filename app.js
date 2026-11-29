@@ -1,5 +1,5 @@
 "use strict";
-const BUILD = "build 2026-10-26-e";
+const BUILD = "build 2026-11-29-stereo";
 const $ = id => document.getElementById(id);
 const C = ["low", "medium", "high"], L = { low: "低", medium: "中", high: "高" };
 const FPS = 60, DELAY = 100;
@@ -111,16 +111,33 @@ $("camera").onclick = async () => {
     try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record" } catch { }
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: FPS } },
-      audio: { channelCount: { ideal: 1 }, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      audio: {
+        channelCount: { exact: 2 },
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false
+      }
     });
+    const audioTrack = stream.getAudioTracks()[0];
+    if (!audioTrack) throw new Error("マイク音声トラックを取得できませんでした。");
+    const audioSettings = audioTrack.getSettings();
+    if (audioSettings.channelCount !== 2) {
+      stream.getTracks().forEach(track => track.stop());
+      stream = null;
+      throw new Error(`ステレオ入力を確認できません（取得チャンネル数: ${audioSettings.channelCount ?? "不明"}）。2チャンネル入力に対応したマイクを確認してください。`);
+    }
     const v = $("preview"); v.srcObject = stream; v.style.display = "block"; $("previewText").hidden = true; await v.play();
     const fps = stream.getVideoTracks()[0].getSettings().frameRate;
     cameraFps = fps ? Math.round(fps) : "";
-    say(fps && fps < FPS - 1 ? `注意：カメラは ${cameraFps} fps で動作しています（60 fps になりませんでした）。` : "カメラとマイクを開始しました。");
+    say(fps && fps < FPS - 1 ? `ステレオマイク接続済み。注意：カメラは ${cameraFps} fps で動作しています（60 fps になりませんでした）。` : "ステレオマイクでカメラを開始しました。");
   } catch (e) { say("カメラまたはマイクを開始できません: " + e.message) }
 };
 async function preflight() {
   if (!liveCamera()) throw Error("カメラ映像を確認できません。カメラ・マイクを開始してください。");
+  const audioTrack = stream?.getAudioTracks()[0];
+  if (!audioTrack || audioTrack.readyState !== "live" || audioTrack.getSettings().channelCount !== 2) {
+    throw Error("ステレオ入力（2チャンネル）を確認できません。録画を開始できません。カメラ・マイクを再接続してください。");
+  }
   ctx ??= new (window.AudioContext || window.webkitAudioContext)();
   await ctx.resume();
   if (ctx.state !== "running") throw Error("音声出力を有効にできません。iPadの消音モード・音量を確認してください。");
